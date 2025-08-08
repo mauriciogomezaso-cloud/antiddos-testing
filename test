@@ -1,0 +1,100 @@
+
+# =======================================
+# Script AntiDDoS - Ejecución Manual
+# =======================================
+
+# Configuración
+$logPathCsv = "C:\ip_logger\ips_detectadas.csv"
+$logPathTxt = "C:\ip_logger\ips_detectadas.txt"
+$thresholdAlert = 10      # Umbral para enviar alerta
+$thresholdBlock = 20      # Umbral para bloquear IP
+$firewallRulePrefix = "Bloqueo_IP_"
+
+# Configuración SMTP (Gmail)
+$smtpServer = "smtp.gmail.com"
+$smtpPort = 587
+$smtpUser = "pantusosantiago8@gmail.com"
+$smtpPass = "ngxadulompyueofm"
+
+# Función para enviar alerta por correo
+function Enviar-Alerta {
+    param($ip, $count)
+
+    $securePass = ConvertTo-SecureString $smtpPass -AsPlainText -Force
+    $cred = New-Object System.Management.Automation.PSCredential($smtpUser, $securePass)
+
+    $subject = "🚨 Alerta de IP sospechosa: $ip"
+    $body = "Se ha detectado actividad sospechosa desde la IP: $ip`nCantidad de conexiones: $count"
+
+    Send-MailMessage `
+        -From $smtpUser `
+        -To $smtpUser `
+        -Subject $subject `
+        -Body $body `
+        -SmtpServer $smtpServer `
+        -Port $smtpPort `
+        -UseSsl `
+        -Credential $cred
+
+    Write-Host "Correo de alerta enviado por IP $ip."
+}
+
+# Función para bloquear IP si no está ya bloqueada
+function Bloquear-IP {
+    param($ip)
+    $ruleName = "$firewallRulePrefix$ip"
+    $exists = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+
+    if (-not $exists) {
+        New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -RemoteAddress $ip -Action Block
+        Write-Host "⚠️  IP $ip bloqueada mediante Firewall."
+    } else {
+        Write-Host "ℹ️  IP $ip ya estaba bloqueada."
+    }
+}
+
+# Crear carpeta de logs si no existe
+if (!(Test-Path -Path (Split-Path $logPathCsv))) {
+    New-Item -ItemType Directory -Path (Split-Path $logPathCsv) -Force
+}
+
+# Inicializar archivos de log si no existen
+if (!(Test-Path -Path $logPathCsv)) {
+    "IP,Conteo,Bloqueado,Alerta" | Out-File -FilePath $logPathCsv
+}
+
+if (!(Test-Path -Path $logPathTxt)) {
+    "IP | Conteo | Bloqueado | Alerta" | Out-File -FilePath $logPathTxt
+}
+
+# Escaneo único de conexiones activas
+Write-Host "🔄 Escaneando conexiones activas..."
+
+$ips = netstat -n | Select-String "TCP" | ForEach-Object {
+    ($_ -split "\s+")[-2] -replace ":\d+$",""
+}
+
+$conteos = $ips | Group-Object | Where-Object { $_.Name -ne "" }
+
+foreach ($item in $conteos) {
+    $ip = $item.Name
+    $count = $item.Count
+
+    $bloqueado = "No"
+    $alerta = "No"
+
+    if ($count -ge $thresholdAlert) {
+        Enviar-Alerta -ip $ip -count $count
+        $alerta = "Sí"
+    }
+
+    if ($count -ge $thresholdBlock) {
+        Bloquear-IP -ip $ip
+        $bloqueado = "Sí"
+    }
+
+    "$ip,$count,$bloqueado,$alerta" | Out-File -Append -FilePath $logPathCsv
+    "$ip | $count | $bloqueado | $alerta" | Out-File -Append -FilePath $logPathTxt
+}
+
+Write-Host "✅ Escaneo completado."
